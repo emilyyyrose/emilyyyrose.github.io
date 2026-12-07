@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rate-Limited LLM Gateway | Case Study</title>
+
+<style>
+  :root { --ink:#1d2330; --muted:#5b6475; --line:#dde1e8; --accent:#2f6fde; --code:#f4f6f9; --todo:#fff6d6; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:17px/1.65 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:#fff; }
+  main { max-width:760px; margin:0 auto; padding:48px 22px 80px; }
+  a { color:var(--accent); }
+  .back { font-size:15px; text-decoration:none; }
+  h1 { font-size:2.1rem; line-height:1.2; margin:18px 0 6px; }
+  .sub { color:var(--muted); margin:0 0 18px; }
+  .tags { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 36px; padding:0; list-style:none; }
+  .tags li { font-size:13px; border:1px solid var(--line); border-radius:999px; padding:3px 11px; color:var(--muted); }
+  h2 { font-size:1.3rem; margin:44px 0 10px; padding-top:18px; border-top:1px solid var(--line); }
+  h3 { font-size:1.05rem; margin:26px 0 6px; }
+  code { font:0.88em ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--code); padding:1px 5px; border-radius:4px; }
+  pre { background:#151a23; color:#d9e1ee; padding:16px 18px; border-radius:8px; overflow-x:auto; font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }
+  pre code { background:none; padding:0; color:inherit; }
+  figure { margin:22px 0; }
+  figure svg { width:100%; height:auto; border:1px solid var(--line); border-radius:8px; }
+  figcaption { font-size:14px; color:var(--muted); margin-top:6px; }
+  table { border-collapse:collapse; width:100%; font-size:15px; margin:12px 0; }
+  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  .todo { background:var(--todo); border-left:4px solid #e0b100; padding:12px 16px; border-radius:4px; }
+  .links { margin-top:44px; display:flex; gap:18px; }
+</style>
+</head>
+<body>
+<main>
+  <a class="back" href="../index.html">← Back to portfolio</a>
+
+  <h1>Rate-Limited LLM Gateway</h1>
+  <p class="sub">An HTTP/1.1 gateway that meters chat requests across three different backend protocols before it forwards them to an LLM. Plain Java, raw sockets, no libraries.</p>
+  <ul class="tags">
+    <li>Java 21</li><li>TCP sockets</li><li>HTTP/1.1</li><li>RESP2 / Redis</li>
+    <li>WHOIS</li><li>RFC 868 Time</li><li>Virtual threads</li><li>Rate limiting</li>
+  </ul>
+
+  <!-- ============================================================ -->
+  <h2>The problem, and what I built</h2>
+  <p>An LLM endpoint is expensive to call, so a gateway in front of it has to decide on every request whether this caller is still within their quota. That decision depends on three facts held by three different services: the current time window, the caller's account tier, and how many requests they've already made in that window. Each service speaks a different wire protocol.</p>
+  <p>Working from a course scaffold that supplied the server loop, configuration, and an LLM client adapter, <strong>I implemented the gateway's networking and metering core</strong>:</p>
+  <ul>
+    <li>A strict <strong>HTTP/1.1 request parser</strong> working directly on the socket's byte stream</li>
+    <li>Three hand-written <strong>protocol clients</strong>: binary Time, line-based WHOIS, and RESP2 Redis</li>
+    <li>The <strong>concurrent metering logic</strong> that combines them and returns <code>200</code>, <code>429</code>, or a standardized error</li>
+    <li>HTTP <strong>response serialization</strong></li>
+  </ul>
+
+  <!-- ============================================================ -->
+  <h2>Architecture and the decisions that mattered</h2>
+
+  <figure>
+    <svg viewBox="0 0 720 330" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,sans-serif" font-size="13">
+      <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#5b6475"/></marker></defs>
+      <rect x="20" y="135" width="110" height="56" rx="8" fill="#eef3fc" stroke="#2f6fde"/>
+      <text x="75" y="160" text-anchor="middle" font-weight="600">Client</text>
+      <text x="75" y="177" text-anchor="middle" fill="#5b6475">POST /chat</text>
+
+      <rect x="200" y="95" width="170" height="136" rx="8" fill="#fff" stroke="#1d2330" stroke-width="1.5"/>
+      <text x="285" y="120" text-anchor="middle" font-weight="600">Gateway</text>
+      <text x="285" y="144" text-anchor="middle" fill="#5b6475">① parse + validate</text>
+      <text x="285" y="164" text-anchor="middle" fill="#5b6475">② get time window</text>
+      <text x="285" y="184" text-anchor="middle" fill="#5b6475">③ WHOIS ‖ Redis</text>
+      <text x="285" y="204" text-anchor="middle" fill="#5b6475">④ compare → 200/429</text>
+
+      <rect x="470" y="20" width="220" height="50" rx="8" fill="#f4f6f9" stroke="#5b6475"/>
+      <text x="580" y="41" text-anchor="middle" font-weight="600">Time server</text>
+      <text x="580" y="58" text-anchor="middle" fill="#5b6475">4-byte binary · :21037</text>
+
+      <rect x="470" y="95" width="220" height="50" rx="8" fill="#f4f6f9" stroke="#5b6475"/>
+      <text x="580" y="116" text-anchor="middle" font-weight="600">WHOIS</text>
+      <text x="580" y="133" text-anchor="middle" fill="#5b6475">text lines → tier · :21043</text>
+
+      <rect x="470" y="170" width="220" height="50" rx="8" fill="#f4f6f9" stroke="#5b6475"/>
+      <text x="580" y="191" text-anchor="middle" font-weight="600">Redis</text>
+      <text x="580" y="208" text-anchor="middle" fill="#5b6475">RESP2 INCR → count · :21379</text>
+
+      <rect x="470" y="255" width="220" height="50" rx="8" fill="#eef3fc" stroke="#2f6fde"/>
+      <text x="580" y="276" text-anchor="middle" font-weight="600">fLLM</text>
+      <text x="580" y="293" text-anchor="middle" fill="#5b6475">OpenAI-compatible HTTP</text>
+
+      <line x1="130" y1="163" x2="198" y2="163" stroke="#5b6475" marker-end="url(#a)"/>
+      <line x1="370" y1="120" x2="468" y2="50" stroke="#5b6475" marker-end="url(#a)"/>
+      <text x="400" y="74" fill="#5b6475" font-size="12">first, serial</text>
+      <line x1="370" y1="160" x2="468" y2="122" stroke="#2f6fde" stroke-width="1.6" marker-end="url(#a)"/>
+      <line x1="370" y1="175" x2="468" y2="193" stroke="#2f6fde" stroke-width="1.6" marker-end="url(#a)"/>
+      <text x="392" y="162" fill="#2f6fde" font-size="12">concurrent</text>
+      <line x1="370" y1="215" x2="468" y2="275" stroke="#5b6475" stroke-dasharray="4 3" marker-end="url(#a)"/>
+      <text x="380" y="262" fill="#5b6475" font-size="12">only if ≤ limit</text>
+    </svg>
+    <figcaption>Request flow. The Redis key depends on the time window, so that call happens first. WHOIS and Redis don't depend on each other, so they run in parallel.</figcaption>
+  </figure>
+
+  <h3>1. Atomic counting with <code>INCR</code>, not GET + SET</h3>
+  <p>Every request is its own virtual thread, so two requests from the same user can land at the same instant. A read-modify-write (<code>GET</code>, add one, <code>SET</code>) would let both read <code>2</code> and both write <code>3</code>, which loses an attempt and lets a user slip past the limit. Instead the gateway sends a single hand-encoded RESP2 <code>INCR usage:&lt;window&gt;:&lt;UserID&gt;</code>. Redis applies it atomically and returns the post-increment count, and that count is the attempt number the gateway compares against the tier limit (3/min for <code>DEFAULT</code>, 10/min for <code>REGISTERED</code>).</p>
+  <pre><code>*2\r\n$4\r\nINCR\r\n$20\r\nusage:66766512:alice\r\n   →   :4\r\n</code></pre>
+  <p>Bulk-string lengths in RESP count bytes, not characters. This is safe here because the user ID is validated against <code>[A-Za-z0-9._-]{1,64}</code> before it reaches the key, so the key is pure ASCII.</p>
+
+  <h3>2. Overlapping independent network calls, and failing cleanly</h3>
+  <p>The time window has to come first, because the Redis key is built from it. The tier lookup and the counter increment don't depend on each other, so I submit both to a separate backend executor and only then block on their results. That way the request waits for the slower of the two round-trips, not the sum of both. Both results are required before the limit decision. If either task fails, I cancel <em>both</em> futures so nothing is left running for a request that's already lost. If the handler thread is interrupted while waiting, I restore its interrupt flag with <code>Thread.currentThread().interrupt()</code> rather than swallowing it. The failure then surfaces as a <code>502</code>.</p>
+
+  <h3>3. A strict, bounded HTTP parser</h3>
+  <p>The parser reads byte by byte from the socket and treats ambiguity as an error, because a gateway that guesses at framing can be tricked into reading a request differently from whatever sits behind it:</p>
+  <ul>
+    <li>Lines must end in CRLF. A bare LF, or EOF mid-line, is rejected.</li>
+    <li>A single byte counter is shared across the request line <em>and</em> every header line, so the 16 KiB limit covers the whole header section rather than each line separately.</li>
+    <li>Header names are lower-cased, and a duplicate name is a <code>400</code>, not "last one wins."</li>
+    <li><code>Content-Length</code> is required, bounded to 64 KiB, and the body is read with <code>readNBytes(len)</code>. That reads exactly that many bytes, and a short read is a truncated body.</li>
+  </ul>
+
+  <h3>4. Decoding an <em>unsigned</em> 32-bit timestamp</h3>
+  <p>The Time protocol returns seconds since 1900 as a 4-byte big-endian <strong>unsigned</strong> integer. Java's <code>int</code> is signed, and the count has been above 2<sup>31</sup> since 1968, so reading it directly gives a negative number. I decode with <code>ByteBuffer.getInt()</code> and widen with <code>Integer.toUnsignedLong()</code> before dividing by 60 to get the window number.</p>
+
+  <!-- ============================================================ -->
+  <h2>Verification, and the bug I diagnosed</h2>
+
+  <div class="todo">
+    <strong>TODO:</strong> Replace this box with 3–5 sentences about the bug or edge case that gave the most trouble: what you saw, how you narrowed it down, and what fixed it. Write it in your own words; the specifics are what make this section score.
+  </div>
+
+  <h3>Status-code behavior</h3>
+  <table>
+    <tr><th>Input</th><th>Response</th></tr>
+    <tr><td>Valid request, attempt ≤ tier limit</td><td><code>200</code> with the LLM's reply</td></tr>
+    <tr><td>Valid request, attempt &gt; tier limit</td><td><code>429 Too Many Requests</code></td></tr>
+    <tr><td>Path other than <code>/chat</code></td><td><code>404</code></td></tr>
+    <tr><td>Method other than <code>POST</code></td><td><code>405</code> + <code>Allow: POST</code></td></tr>
+    <tr><td>Bare LF, duplicate header, bad <code>X-User-ID</code>, non-<code>text/plain</code>, bad or missing <code>Content-Length</code>, blank body</td><td><code>400</code></td></tr>
+    <tr><td>Time, WHOIS, Redis, or LLM failure or 3 s timeout</td><td><code>502</code></td></tr>
+  </table>
+
+  <!-- ============================================================ -->
+  <h2>Evidence and what I'd improve next</h2>
+
+  <h3>Terminal trace</h3>
+  <!-- TODO: paste a REAL run here. A DEFAULT-tier user making 4 requests in one minute (200, 200, 200, 429) is ideal. -->
+  <pre><code>$ for i in 1 2 3 4; do
+    curl -s -o /dev/null -w "%{http_code}\n" -X POST http://127.0.0.1:8080/chat \
+      -H "X-User-ID: alice" -H "Content-Type: text/plain" --data "hello"
+  done
+<em>[paste your real output here]</em></code></pre>
+
+  <h3>Next improvements</h3>
+  <ul>
+    <li><strong>Expire counters.</strong> Keys are never given a TTL, so Redis keeps one counter per user per minute forever. Pipelining <code>INCR</code> with <code>EXPIRE key 120</code> on the same connection would bound memory.</li>
+    <li><strong>Smooth the window edge.</strong> A fixed window lets a user send up to twice the limit across a minute boundary. A sliding-window or token-bucket counter would close that gap.</li>
+    <li><strong>Separate "attempts" from "allowed requests."</strong> Rejected and failed requests still increment the counter. That's a deliberate anti-abuse choice, but it means a WHOIS outage burns a user's quota.</li>
+  </ul>
+
+  <div class="links">
+    <a href="https://github.com/YOUR-USERNAME/rate-limited-llm-gateway">View source on GitHub →</a>
+  </div>
+</main>
+</body>
+</html>

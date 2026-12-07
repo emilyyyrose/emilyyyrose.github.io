@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reliable UDP Sender | Case Study</title>
+<!-- If your portfolio has a shared stylesheet, replace this <style> block with:
+     <link rel="stylesheet" href="../style.css"> -->
+<style>
+  :root { --ink:#1d2330; --muted:#5b6475; --line:#dde1e8; --accent:#2f6fde; --code:#f4f6f9; --todo:#fff6d6; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:17px/1.65 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:#fff; }
+  main { max-width:760px; margin:0 auto; padding:48px 22px 80px; }
+  a { color:var(--accent); }
+  .back { font-size:15px; text-decoration:none; }
+  h1 { font-size:2.1rem; line-height:1.2; margin:18px 0 6px; }
+  .sub { color:var(--muted); margin:0 0 18px; }
+  .tags { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 36px; padding:0; list-style:none; }
+  .tags li { font-size:13px; border:1px solid var(--line); border-radius:999px; padding:3px 11px; color:var(--muted); }
+  h2 { font-size:1.3rem; margin:44px 0 10px; padding-top:18px; border-top:1px solid var(--line); }
+  h3 { font-size:1.05rem; margin:26px 0 6px; }
+  code { font:0.88em ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--code); padding:1px 5px; border-radius:4px; }
+  pre { background:#151a23; color:#d9e1ee; padding:16px 18px; border-radius:8px; overflow-x:auto; font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }
+  pre code { background:none; padding:0; color:inherit; }
+  pre .hl { color:#ffd479; }
+  figure { margin:22px 0; }
+  figure svg { width:100%; height:auto; border:1px solid var(--line); border-radius:8px; }
+  figcaption { font-size:14px; color:var(--muted); margin-top:6px; }
+  table { border-collapse:collapse; width:100%; font-size:15px; margin:12px 0; }
+  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  .todo { background:var(--todo); border-left:4px solid #e0b100; padding:12px 16px; border-radius:4px; }
+  .links { margin-top:44px; display:flex; gap:18px; }
+</style>
+</head>
+<body>
+<main>
+  <a class="back" href="../index.html">← Back to portfolio</a>
+
+  <h1>Reliable UDP Sender</h1>
+  <p class="sub">TCP-style reliability and congestion control, built by hand on top of UDP and tested through a configurable lossy, laggy network proxy.</p>
+  <ul class="tags">
+    <li>Java</li><li>UDP</li><li>Sliding window</li><li>Go-Back-N</li><li>Fast retransmit</li>
+    <li>Jacobson/Karels RTT</li><li>Karn's algorithm</li><li>Congestion control</li><li>Concurrency</li>
+  </ul>
+
+  <!-- ============================================================ -->
+  <h2>The problem, and what I built</h2>
+  <p>UDP delivers datagrams with no promises: packets can be lost, duplicated, delayed, or arrive out of order. TCP hides all of that from applications. This project rebuilds the core of TCP's sending side: a sender that gets a file across a hostile network intact and as fast as conditions allow, without flooding the path.</p>
+  <p>The course scaffold supplied the receiver, an impairment proxy, the packet framing, and the threading skeleton. <strong>I implemented the sender's protocol state machine</strong>, meaning every decision about what to send, when to resend, how to react to each ACK, how long to wait, and how large the window should be:</p>
+  <ul>
+    <li>Sliding-window transmission and cumulative-ACK classification</li>
+    <li>A single retransmission timer with Go-Back-N timeout recovery and exponential backoff</li>
+    <li>Fast retransmit on three duplicate ACKs</li>
+    <li>Jacobson/Karels RTT estimation with Karn's rule</li>
+    <li>Slow-start and congestion-avoidance window growth</li>
+  </ul>
+
+  <!-- ============================================================ -->
+  <h2>Architecture and the decisions that mattered</h2>
+
+  <figure>
+    <svg viewBox="0 0 720 300" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,sans-serif" font-size="13">
+      <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#5b6475"/></marker></defs>
+      <!-- topology -->
+      <rect x="20" y="20" width="150" height="70" rx="8" fill="#eef3fc" stroke="#2f6fde" stroke-width="1.5"/>
+      <text x="95" y="48" text-anchor="middle" font-weight="600">sender</text>
+      <text x="95" y="68" text-anchor="middle" fill="#2f6fde">my protocol logic</text>
+      <rect x="285" y="20" width="150" height="70" rx="8" fill="#f4f6f9" stroke="#5b6475"/>
+      <text x="360" y="44" text-anchor="middle" font-weight="600">proxy</text>
+      <text x="360" y="62" text-anchor="middle" fill="#5b6475" font-size="12">loss · delay · jitter</text>
+      <text x="360" y="78" text-anchor="middle" fill="#5b6475" font-size="12">reorder · bandwidth</text>
+      <rect x="550" y="20" width="150" height="70" rx="8" fill="#f4f6f9" stroke="#5b6475"/>
+      <text x="625" y="48" text-anchor="middle" font-weight="600">receiver</text>
+      <text x="625" y="68" text-anchor="middle" fill="#5b6475" font-size="12">in-order only · MD5</text>
+      <line x1="170" y1="42" x2="283" y2="42" stroke="#5b6475" marker-end="url(#a)"/>
+      <line x1="435" y1="42" x2="548" y2="42" stroke="#5b6475" marker-end="url(#a)"/>
+      <text x="227" y="35" text-anchor="middle" fill="#5b6475" font-size="12">DATA</text>
+      <text x="492" y="35" text-anchor="middle" fill="#5b6475" font-size="12">DATA</text>
+      <line x1="548" y1="72" x2="437" y2="72" stroke="#5b6475" marker-end="url(#a)"/>
+      <line x1="283" y1="72" x2="172" y2="72" stroke="#5b6475" marker-end="url(#a)"/>
+      <text x="492" y="88" text-anchor="middle" fill="#5b6475" font-size="12">ACK n</text>
+      <text x="227" y="88" text-anchor="middle" fill="#5b6475" font-size="12">ACK n</text>
+
+      <!-- window strip -->
+      <text x="20" y="145" font-weight="600">Sender's view of the sequence space</text>
+      <g font-size="11" text-anchor="middle">
+        <rect x="20"  y="160" width="40" height="36" fill="#dfe8d8" stroke="#fff"/><text x="40"  y="183">0</text>
+        <rect x="60"  y="160" width="40" height="36" fill="#dfe8d8" stroke="#fff"/><text x="80"  y="183">1</text>
+        <rect x="100" y="160" width="40" height="36" fill="#dfe8d8" stroke="#fff"/><text x="120" y="183">2</text>
+        <rect x="140" y="160" width="40" height="36" fill="#dfe8d8" stroke="#fff"/><text x="160" y="183">3</text>
+        <rect x="180" y="160" width="40" height="36" fill="#ffe2b8" stroke="#fff"/><text x="200" y="183">4</text>
+        <rect x="220" y="160" width="40" height="36" fill="#ffe2b8" stroke="#fff"/><text x="240" y="183">5</text>
+        <rect x="260" y="160" width="40" height="36" fill="#ffe2b8" stroke="#fff"/><text x="280" y="183">6</text>
+        <rect x="300" y="160" width="40" height="36" fill="#ffe2b8" stroke="#fff"/><text x="320" y="183">7</text>
+        <rect x="340" y="160" width="40" height="36" fill="#cfdcf7" stroke="#fff"/><text x="360" y="183">8</text>
+        <rect x="380" y="160" width="40" height="36" fill="#cfdcf7" stroke="#fff"/><text x="400" y="183">9</text>
+        <rect x="420" y="160" width="40" height="36" fill="#eceef2" stroke="#fff"/><text x="440" y="183">10</text>
+        <rect x="460" y="160" width="40" height="36" fill="#eceef2" stroke="#fff"/><text x="480" y="183">11</text>
+        <rect x="500" y="160" width="40" height="36" fill="#eceef2" stroke="#fff"/><text x="520" y="183">12</text>
+        <text x="560" y="183" fill="#5b6475">…</text>
+      </g>
+      <line x1="180" y1="202" x2="180" y2="226" stroke="#1d2330" stroke-width="1.5"/>
+      <text x="180" y="242" text-anchor="middle" font-size="12" font-weight="600">base</text>
+      <line x1="340" y1="202" x2="340" y2="226" stroke="#1d2330" stroke-width="1.5"/>
+      <text x="340" y="242" text-anchor="middle" font-size="12" font-weight="600">nextSeqNum</text>
+      <path d="M180,152 L180,146 L420,146 L420,152" fill="none" stroke="#2f6fde" stroke-width="1.5"/>
+      <text x="300" y="140" text-anchor="middle" font-size="12" fill="#2f6fde">window = min(cwnd, maxWindow)</text>
+      <g font-size="12">
+        <rect x="20" y="262" width="12" height="12" fill="#dfe8d8"/><text x="38" y="272">ACKed</text>
+        <rect x="100" y="262" width="12" height="12" fill="#ffe2b8"/><text x="118" y="272">in flight (one timer covers base)</text>
+        <rect x="330" y="262" width="12" height="12" fill="#cfdcf7"/><text x="348" y="272">sendable now</text>
+        <rect x="450" y="262" width="12" height="12" fill="#eceef2"/><text x="468" y="272">not yet allowed</text>
+      </g>
+    </svg>
+    <figcaption>Top: every packet crosses the impairment proxy. Bottom: the two pointers my code maintains. A cumulative ACK of <em>n</em> moves <code>base</code> to <em>n</em>+1, and new segments go out until <code>nextSeqNum</code> reaches the window's edge.</figcaption>
+  </figure>
+
+  <h3>1. Sorting every ACK into one of three cases</h3>
+  <p>ACKs are cumulative: <code>ACK n</code> means "I have everything through <em>n</em>." Because the proxy can delay and reorder ACKs, the sender has to decide what each one means before acting on it:</p>
+  <ul>
+    <li><strong>Advancing</strong> (<code>base ≤ n &lt; nextSeqNum</code>): slide <code>base</code> to <em>n</em>+1. One ACK can confirm several segments at once, so it earns <code>n − oldBase + 1</code> window credits, not one.</li>
+    <li><strong>Duplicate</strong> (<code>n = base − 1</code> while data is still outstanding): the receiver is stuck waiting for <code>base</code>. This is the signal that segment was lost.</li>
+    <li><strong>Stale or impossible</strong>: anything else is a late echo of old state, or garbage, and is ignored.</li>
+  </ul>
+  <p>The "while data is outstanding" condition matters. Once everything is acknowledged, a repeated ACK carries no loss information and must not trigger a retransmit.</p>
+
+  <h3>2. One timer, two recovery paths</h3>
+  <p>The sender keeps a single retransmission timer for the oldest unacknowledged segment, not one per packet. It starts when the flight goes from empty to non-empty, restarts on every advancing ACK, and stops once everything is ACKed. There are two ways to recover from loss:</p>
+  <ul>
+    <li><strong>Fast retransmit</strong>: on <em>exactly</em> the third duplicate ACK, halve <code>ssthresh</code>, shrink the window, and resend only <code>base</code>. A <code>fastRetransmittedBase</code> guard ensures this happens once per <code>base</code>, so the 4th, 5th, … duplicates don't trigger a storm of resends.</li>
+    <li><strong>Timeout</strong>: Go-Back-N resends every outstanding segment in order, collapses <code>cwnd</code> to 1, and doubles the RTO, capped at 60 s.</li>
+  </ul>
+
+  <h3>3. Estimating RTT without fooling yourself (Karn's rule)</h3>
+  <p>The RTO is computed from a smoothed RTT and its deviation, using Jacobson/Karels: <code>RTO = SRTT + 4·RTTVAR</code>, clamped to [100 ms, 60 s]. The subtle part is choosing which samples to trust. If a segment was sent twice, its ACK can't tell you <em>which</em> copy arrived, so the measured time could belong to either one. Every resend therefore sets a sticky <code>retransmitted</code> flag, and only ACKs for never-retransmitted segments feed the estimator. A valid sample also replaces any accumulated backoff.</p>
+
+  <h3>4. Two threads, one lock</h3>
+  <p>The send loop (which polls every 5 ms for window space and timer expiry) and the ACK reader thread both modify <code>base</code>, <code>cwnd</code>, the timer, and the RTT state. All of it lives under one <code>stateLock</code>, and every method I wrote runs with that lock held. That made each ACK or timer event a single atomic state transition. For example, the ACK thread can never slide <code>base</code> halfway through a timeout's Go-Back-N resend loop.</p>
+
+  <!-- ============================================================ -->
+  <h2>Verification, and the bug I diagnosed</h2>
+
+  <div class="todo">
+    <strong>TODO (Emily):</strong> Replace this box with 3–5 sentences about the bug or edge case that gave you the most trouble: what you saw in the trace, how you narrowed it down, and what fixed it.
+  </div>
+
+  <h3>Results through the impairment proxy</h3>
+  <p>200,000-byte random file (200 segments), proxy seed 7. Every run ended with the receiver's MD5 matching the sender's.</p>
+  <table>
+    <tr><th>Scenario</th><th>Retransmissions</th><th>Time</th><th>MD5</th></tr>
+    <tr><td>Clean, 20 ms delay</td><td>0</td><td>0.57 s</td><td>✓</td></tr>
+    <tr><td>Segment 10 dropped once</td><td>11</td><td>0.79 s</td><td>✓</td></tr>
+    <tr><td>5% data + 5% ACK loss, 10 ms jitter, 5% reordering</td><td>317</td><td>76.7 s</td><td>✓</td></tr>
+  </table>
+
+  <h3>What the traces showed</h3>
+  <p><strong>Fast retransmit alone can't save a Go-Back-N receiver.</strong> When segment 10 was dropped, three duplicate ACKs triggered a fast retransmit of 10 right on schedule. But the receiver had already thrown away 11–20, because it keeps only in-order data, so the timer still had to fire and resend all ten:</p>
+  <pre><code>DUP_ACK ack=9 count=3
+<span class="hl">RESEND seq=10 reason=fast_retransmit</span>
+DUP_ACK ack=9 count=4  …  count=10
+ACK ack=10
+<span class="hl">TIMEOUT base=11 resending=10 rto_before=100.000 rto_after=200.000</span>
+ACK ack=11</code></pre>
+  <p><strong>Karn's rule has a cost under heavy loss.</strong> In the lossy run, jitter reorders back-to-back resends, and the in-order receiver discards them, so recovery often advanced only one segment per timeout. Every segment in a Go-Back-N burst gets marked as retransmitted, which means long stretches passed with no valid RTT sample to reset the backoff. The RTO climbed from 163 ms to almost 7 s, and most of the 76.7 s was spent waiting on it.</p>
+
+  <!-- ============================================================ -->
+  <h2>What I'd improve next</h2>
+  <ul>
+    <li><strong>Separate slow start from congestion avoidance in <code>applyAckCredits</code>.</strong> Testing showed <code>cwnd</code> growing by one per ACK even above <code>ssthresh</code> (e.g. <code>cwnd=3 → 4</code> with <code>ssthresh=3</code>), and the clean run ending at <code>cwnd=64</code> against a 32-segment cap. Sending stayed bounded because <code>fillWindow</code> uses <code>min(cwnd, maxWindow)</code>, but the window wasn't doing additive increase.</li>
+    <li><strong>Count timeouts in <code>STATS</code>.</strong> The lossy run logged 83 <code>TIMEOUT</code> events but reported <code>timeouts=0</code>.</li>
+    <li><strong>Pair with a buffering receiver</strong> (selective repeat or SACK) so that one fast retransmit actually fills the hole instead of being followed by a full Go-Back-N timeout.</li>
+  </ul>
+
+  <div class="links">
+    <a href="https://github.com/YOUR-USERNAME/reliable-udp-sender">View source on GitHub →</a>
+  </div>
+</main>
+</body>
+</html>

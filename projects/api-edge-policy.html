@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API Edge Policy | Case Study</title>
+<!-- If your portfolio has a shared stylesheet, replace this <style> block with:
+     <link rel="stylesheet" href="../style.css"> -->
+<style>
+  :root { --ink:#1d2330; --muted:#5b6475; --line:#dde1e8; --accent:#2f6fde; --code:#f4f6f9; --todo:#fff6d6; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:17px/1.65 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:#fff; }
+  main { max-width:760px; margin:0 auto; padding:48px 22px 80px; }
+  a { color:var(--accent); }
+  .back { font-size:15px; text-decoration:none; }
+  h1 { font-size:2.1rem; line-height:1.2; margin:18px 0 6px; }
+  .sub { color:var(--muted); margin:0 0 18px; }
+  .tags { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 36px; padding:0; list-style:none; }
+  .tags li { font-size:13px; border:1px solid var(--line); border-radius:999px; padding:3px 11px; color:var(--muted); }
+  h2 { font-size:1.3rem; margin:44px 0 10px; padding-top:18px; border-top:1px solid var(--line); }
+  h3 { font-size:1.05rem; margin:26px 0 6px; }
+  code { font:0.88em ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--code); padding:1px 5px; border-radius:4px; }
+  pre { background:#151a23; color:#d9e1ee; padding:16px 18px; border-radius:8px; overflow-x:auto; font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }
+  pre code { background:none; padding:0; color:inherit; }
+  pre .hl { color:#ffd479; }
+  pre .bad { color:#ff8a80; }
+  figure { margin:22px 0; }
+  figure svg { width:100%; height:auto; border:1px solid var(--line); border-radius:8px; }
+  figcaption { font-size:14px; color:var(--muted); margin-top:6px; }
+  table { border-collapse:collapse; width:100%; font-size:15px; margin:12px 0; }
+  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  .todo { background:var(--todo); border-left:4px solid #e0b100; padding:12px 16px; border-radius:4px; }
+  .links { margin-top:44px; display:flex; gap:18px; }
+</style>
+</head>
+<body>
+<main>
+  <a class="back" href="../index.html">← Back to portfolio</a>
+
+  <h1>API Edge Policy</h1>
+  <p class="sub">A layered security gate for an HTTP API: rate limiting, authentication with object-level authorization, and allowlist schema validation, evaluated cheapest-first and failing closed.</p>
+  <ul class="tags">
+    <li>Java</li><li>API security</li><li>OWASP API Top 10</li><li>BOLA</li>
+    <li>Token bucket</li><li>Input validation</li><li>Defense in depth</li>
+  </ul>
+
+  <!-- ============================================================ -->
+  <h2>The problem, and what I built</h2>
+  <p>APIs mostly get breached through ordinary-looking requests, not exotic exploits: a logged-in user changes an ID in the URL and reads someone else's records, a script hammers an endpoint until something gives, or a request carries one extra field the backend trusts by accident. These map to two of the OWASP API Security Top 10 risks: <strong>Broken Object Level Authorization</strong> (API1) and <strong>Unrestricted Resource Consumption</strong> (API4).</p>
+  <p>This project is the policy engine that sits at the edge and decides, request by request, whether anything reaches the backend. The scaffold supplied the trace reader and output format. <strong>I implemented all four stages of the decision pipeline</strong> in <code>EdgePolicy.java</code>: the per-IP token bucket, authentication plus the BOLA ownership check, positive-allowlist schema validation, and the evaluator that chains them together and maps each failure to the right HTTP status.</p>
+
+  <!-- ============================================================ -->
+  <h2>Architecture and the decisions that mattered</h2>
+
+  <figure>
+    <svg viewBox="0 0 720 250" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,sans-serif" font-size="13">
+      <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#5b6475"/></marker></defs>
+      <rect x="10" y="60" width="90" height="64" rx="8" fill="#f4f6f9" stroke="#5b6475"/>
+      <text x="55" y="88" text-anchor="middle" font-weight="600">27</text>
+      <text x="55" y="106" text-anchor="middle" fill="#5b6475" font-size="12">requests</text>
+
+      <rect x="135" y="52" width="140" height="80" rx="8" fill="#fff" stroke="#1d2330" stroke-width="1.5"/>
+      <text x="205" y="78" text-anchor="middle" font-weight="600">① Rate limit</text>
+      <text x="205" y="97" text-anchor="middle" fill="#5b6475" font-size="12">token bucket / IP</text>
+      <text x="205" y="115" text-anchor="middle" fill="#5b6475" font-size="12">cost: 1 map lookup</text>
+
+      <rect x="310" y="52" width="140" height="80" rx="8" fill="#fff" stroke="#1d2330" stroke-width="1.5"/>
+      <text x="380" y="78" text-anchor="middle" font-weight="600">② Auth + BOLA</text>
+      <text x="380" y="97" text-anchor="middle" fill="#5b6475" font-size="12">who are you? is it</text>
+      <text x="380" y="115" text-anchor="middle" fill="#5b6475" font-size="12">yours?</text>
+
+      <rect x="485" y="52" width="120" height="80" rx="8" fill="#fff" stroke="#1d2330" stroke-width="1.5"/>
+      <text x="545" y="78" text-anchor="middle" font-weight="600">③ Schema</text>
+      <text x="545" y="97" text-anchor="middle" fill="#5b6475" font-size="12">allowlist parse</text>
+      <text x="545" y="115" text-anchor="middle" fill="#5b6475" font-size="12">of the body</text>
+
+      <rect x="635" y="60" width="75" height="64" rx="8" fill="#e3efdc" stroke="#4d8a3a"/>
+      <text x="672" y="88" text-anchor="middle" font-weight="600">9</text>
+      <text x="672" y="106" text-anchor="middle" fill="#3c6e2d" font-size="12">200 OK</text>
+
+      <line x1="100" y1="92" x2="133" y2="92" stroke="#5b6475" marker-end="url(#a)"/>
+      <line x1="275" y1="92" x2="308" y2="92" stroke="#5b6475" marker-end="url(#a)"/>
+      <line x1="450" y1="92" x2="483" y2="92" stroke="#5b6475" marker-end="url(#a)"/>
+      <line x1="605" y1="92" x2="633" y2="92" stroke="#5b6475" marker-end="url(#a)"/>
+      <text x="291" y="84" text-anchor="middle" font-size="11" fill="#5b6475">24</text>
+      <text x="466" y="84" text-anchor="middle" font-size="11" fill="#5b6475">17</text>
+
+      <g stroke="#c0392b" fill="none"><line x1="205" y1="132" x2="205" y2="178" marker-end="url(#a)"/><line x1="380" y1="132" x2="380" y2="178" marker-end="url(#a)"/><line x1="545" y1="132" x2="545" y2="178" marker-end="url(#a)"/></g>
+      <g text-anchor="middle">
+        <text x="205" y="198" font-weight="600" fill="#c0392b">3 × 429</text>
+        <text x="205" y="216" font-size="12" fill="#5b6475">RATE_LIMIT</text>
+        <text x="380" y="198" font-weight="600" fill="#c0392b">2 × 401 · 5 × 403</text>
+        <text x="380" y="216" font-size="12" fill="#5b6475">UNAUTHENTICATED · BOLA · route</text>
+        <text x="545" y="198" font-weight="600" fill="#c0392b">8 × 400</text>
+        <text x="545" y="216" font-size="12" fill="#5b6475">SCHEMA_INVALID</text>
+      </g>
+    </svg>
+    <figcaption>Each stage either rejects the request with a specific status or passes it on. The counts are from the demo trace: 27 requests in, 9 reach the backend.</figcaption>
+  </figure>
+
+  <h3>1. Ordering: the cheapest, most abuse-resistant check goes first</h3>
+  <p>The rate limiter runs before authentication on purpose. In the trace, an IP that had used up its bucket then sent a request with <em>no token at all</em>, and got <code>429</code>, not <code>401</code>. That's the point. An attacker guessing tokens or stuffing credentials is throttled by IP before the system spends any effort answering "is this token valid?", so the auth check can't be used as a fast oracle. The tradeoff: users behind one shared NAT address share one bucket.</p>
+
+  <h3>2. A token bucket with lazy, fractional refill</h3>
+  <p>Each IP gets a bucket that starts full. I don't run a background timer. On each request, the bucket is topped up by <code>elapsed seconds × refill rate</code> (capped at capacity) and then charged one token. Tokens are a <code>double</code>, so partial refills carry over correctly. That allows bursts up to the capacity while enforcing a steady long-run rate:</p>
+  <pre><code>t=5000  ×4 requests  → 3 allowed, 4th <span class="hl">429</span>          (burst capacity 3)
+t=6000               → allowed                      (+1.0 token)
+t=6500               → <span class="hl">429</span>                          (+0.5 token, not enough)
+t=9000               → allowed                      (+2.5 tokens, capped at 3)</code></pre>
+  <p>A clock that goes backwards is clamped to zero elapsed time, so it can't mint tokens.</p>
+
+  <h3>3. Authentication isn't authorization</h3>
+  <p>A valid token only proves <em>who</em> is asking. The BOLA check asks whether this user may touch <em>this object</em>: the <code>{id}</code> in <code>/users/{id}</code> or <code>/orders/{id}</code> must equal the token's user ID, unless the token's role is <code>admin</code>. In the trace, Alice reading <code>/users/bob</code> with her own perfectly valid token gets <code>403 BOLA_FORBIDDEN</code>. Everything ambiguous fails closed: an unknown route, an empty ID (<code>/users/</code>), a doubled slash, and a case-variant ID (<code>/users/Alice</code>) are all rejected.</p>
+
+  <h3>4. Describe "good" and reject everything else</h3>
+  <p>A blocklist has to predict every attack. An allowlist only has to describe the valid request. An order body must parse as exactly <code>item=…;amount=…</code>, and each rule closes off a known attack class without naming it:</p>
+  <table>
+    <tr><th>Rule</th><th>Attack it blocks</th></tr>
+    <tr><td>Only the keys <code>item</code> and <code>amount</code></td><td>Mass assignment (<code>admin=true</code> slipped into the body)</td></tr>
+    <tr><td>No duplicate keys</td><td>Parameter pollution: the edge checks the first <code>item</code>, the backend uses the last</td></tr>
+    <tr><td><code>item</code> matches <code>[A-Za-z0-9_-]{1,32}</code></td><td>Injection payloads like <code>&lt;script&gt;</code>, with no list of bad characters to maintain</td></tr>
+    <tr><td><code>amount</code> is digits only, 1–10000, and overflow is caught</td><td>Negative, zero, or overflowing quantities</td></tr>
+    <tr><td><code>GET</code> must have no body; unlisted methods are rejected</td><td>Body smuggling on reads; unexpected <code>DELETE</code>/<code>PUT</code></td></tr>
+  </table>
+
+  <!-- ============================================================ -->
+  <h2>Verification, and the bug I diagnosed</h2>
+
+  <div class="todo">
+    <strong>TODO (Emily):</strong> Replace this box with 3–5 sentences about the bug or edge case that gave you the most trouble: what you saw, how you narrowed it down, and what fixed it.
+  </div>
+
+  <h3>Adversarial trace</h3>
+  <p>The 27-request trace in <code>tests/trace.txt</code> exercises every stage with both legitimate requests and attacker-style ones. Every request got the expected decision, with one exception:</p>
+  <pre><code>DENY  req=1  path=/users/bob            status=403 reason=BOLA_FORBIDDEN
+DENY  req=10 path=/orders/alice         status=400 reason=SCHEMA_INVALID   # ;admin=true
+DENY  req=20 path=/users/bob            status=429 reason=RATE_LIMIT       # no token, throttled first
+<span class="bad">ALLOW req=24 path=/users/alice/../bob   status=200 user=alice</span>
+STATS total=27 allowed=9 denied=18 rate_limited=3 auth_denied=7 schema_denied=8</code></pre>
+
+  <h3>Security finding: a dot-segment BOLA bypass</h3>
+  <p>The ownership check compares only the second path segment (<code>alice</code>) and ignores everything after it. That means <code>/users/alice/../bob</code> passes as Alice's own resource. Most web servers and reverse proxies normalize dot segments, so the backend would likely serve <code>/users/bob</code>, and Alice would read Bob's data. This is the classic gap between what the security layer checks and what the backend executes. The fix is to authorize on a canonical path: reject any <code>.</code> or <code>..</code> segment, or require routes to have exactly two segments.</p>
+
+  <!-- ============================================================ -->
+  <h2>What I'd improve next</h2>
+  <ul>
+    <li><strong>Canonicalize before authorizing.</strong> Close the dot-segment bypass, and decode percent-encoding exactly once before checking, so <code>%2e%2e</code> can't reintroduce it.</li>
+    <li><strong>Bound the bucket map.</strong> One bucket per IP, never evicted, is itself an unrestricted resource. An attacker rotating source addresses can grow memory without limit. Buckets that have refilled to full carry no state and could be expired.</li>
+    <li><strong>Make it safe for a live server.</strong> The trace replay is single-threaded, so plain <code>HashMap</code>s are fine. In front of a real server, buckets would need a <code>ConcurrentHashMap</code> and an atomic refill-and-charge per bucket.</li>
+    <li><strong>Add per-user limits alongside per-IP limits,</strong> so users sharing a NAT address aren't punished for each other's traffic.</li>
+  </ul>
+
+  <div class="links">
+    <a href="https://github.com/YOUR-USERNAME/api-edge-policy">View source on GitHub →</a>
+  </div>
+</main>
+</body>
+</html>
